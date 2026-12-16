@@ -104,9 +104,11 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ env.PLATFORM_PAIR }}
 
       - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p ${{ runner.temp }}/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${DIGEST}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
@@ -174,6 +176,10 @@ jobs:
           fi
 
           echo "Detected version: $VERSION"
+          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Unexpected version value, refusing to use it"
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
           # Parse semantic version components
@@ -187,11 +193,15 @@ jobs:
 
       - name: Generate image tags
         id: tags
+        env:
+          FRAMEWORK_VERSION: ${{ steps.version.outputs.version }}
+          FRAMEWORK_MAJOR: ${{ steps.version.outputs.major }}
+          FRAMEWORK_MINOR: ${{ steps.version.outputs.minor }}
         run: |
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
-          VERSION="${{ steps.version.outputs.version }}"
-          MAJOR="${{ steps.version.outputs.major }}"
-          MINOR="${{ steps.version.outputs.minor }}"
+          VERSION="${FRAMEWORK_VERSION}"
+          MAJOR="${FRAMEWORK_MAJOR}"
+          MINOR="${FRAMEWORK_MINOR}"
 
           TAGS=""
 
@@ -219,19 +229,25 @@ jobs:
 
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE_TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
-          TAG_ARGS=$(echo "${{ steps.tags.outputs.tags }}" | tr ',' '\n' | sed 's/^/-t /' | tr '\n' ' ')
+          TAG_ARGS=$(echo "${IMAGE_TAGS}" | tr ',' '\n' | sed 's/^/-t /' | tr '\n' ' ')
           docker buildx imagetools create $TAG_ARGS $(printf "${IMAGE}@sha256:%s " *)
 
       - name: Inspect manifest
+        env:
+          FIRST_TAG: ${{ steps.tags.outputs.first_tag }}
         run: |
-          docker buildx imagetools inspect "${{ steps.tags.outputs.first_tag }}"
+          docker buildx imagetools inspect "${FIRST_TAG}"
 
       - name: Test container startup
+        env:
+          FIRST_TAG: ${{ steps.tags.outputs.first_tag }}
         run: |
           echo "Testing container startup..."
-          IMAGE="${{ steps.tags.outputs.first_tag }}"
+          IMAGE="${FIRST_TAG}"
 
           # Start container in background. No database is available here (this
           # template builds and boots without one), so we only check that the
@@ -264,14 +280,17 @@ jobs:
           fi
 
       - name: Summary
+        env:
+          FRAMEWORK_VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           echo "## Build Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** \`${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** \`${FRAMEWORK_VERSION}\`" >> $GITHUB_STEP_SUMMARY
           echo "**Platforms:** \`linux/amd64, linux/arm64\` (native runners)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Tags pushed:" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.tags.outputs.tags }}" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
+          echo "${IMAGE_TAGS}" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
